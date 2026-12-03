@@ -1,22 +1,15 @@
 package com.readyplayerai.gainsgoblin.ui.compose.journal
 
 import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -28,8 +21,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -45,18 +41,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -65,16 +62,9 @@ import com.readyplayerai.gainsgoblin.R
 import com.readyplayerai.gainsgoblin.model.WorkoutExercise
 import com.readyplayerai.gainsgoblin.model.WorkoutSet
 import com.readyplayerai.gainsgoblin.ui.compose.CategoryMarker
+import java.text.NumberFormat
+import java.util.Locale
 import kotlin.math.roundToInt
-
-private val JOURNAL_TNUM = TextStyle(fontFeatureSettings = "tnum")
-
-private fun journalTnum(size: androidx.compose.ui.unit.TextUnit, weight: FontWeight? = null) =
-    if (weight == null) {
-        JOURNAL_TNUM.copy(fontSize = size)
-    } else {
-        JOURNAL_TNUM.copy(fontSize = size, fontWeight = weight)
-    }
 
 internal data class JournalPrCelebration(
     val exerciseName: String?,
@@ -96,55 +86,67 @@ internal fun findJournalPr(exercises: List<WorkoutExercise>): JournalPrCelebrati
 internal fun JournalExerciseCard(
     exercise: WorkoutExercise,
     category: String?,
-    pr: JournalPrCelebration?,
-    state: JournalCardState,
-    callbacks: JournalCardCallbacks,
+    onCardStats: () -> Unit,
+    onQuickAdd: () -> Unit,
+    onOpenCustom: () -> Unit,
+    onSetActions: (Int) -> Unit,
+    onExerciseNote: (String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(28.dp)
-    val titleInteraction = remember { MutableInteractionSource() }
-    val titlePressed by titleInteraction.collectIsPressedAsState()
-    val baseCardColor = if (state.expanded) {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHighest
-    }
-    val cardColor = if (titlePressed) {
-        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f).compositeOver(baseCardColor)
-    } else {
-        baseCardColor
-    }
+    val sets = exercise.Sets.orEmpty()
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (state.expanded) 180f else 0f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-        label = "journalChevron",
-    )
+    val categoryLabel = category?.takeIf { it.isNotBlank() } ?: "—"
+    val volumeText = NumberFormat.getIntegerInstance(Locale.getDefault())
+        .format((exercise.Volume ?: 0.0).roundToInt())
 
-    Card(
+    val prLabelRes = when {
+        exercise.MaxRepsPR -> R.string.journal_pr_rep
+        exercise.MaxWeightPR -> R.string.journal_pr_weight
+        else -> null
+    }
+    val prIsRep = exercise.MaxRepsPR
+    val prSetIndex = if (prLabelRes != null) {
+        sets.indexOfFirst { set ->
+            if (prIsRep) set.reps == exercise.MaxReps else set.weight == exercise.MaxWeight
+        }
+    } else {
+        -1
+    }
+
+    var noteEditing by remember { mutableStateOf(false) }
+    var noteText by remember(exercise.Comment) { mutableStateOf(exercise.Comment.orEmpty()) }
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    var hadFocus by remember { mutableStateOf(false) }
+
+    fun commitNote() {
+        if (!noteEditing) return
+        hadFocus = false
+        val trimmed = noteText.trim()
+        onExerciseNote(trimmed.ifBlank { null })
+        noteEditing = false
+    }
+
+    fun beginNoteEdit() {
+        noteText = exercise.Comment.orEmpty()
+        noteEditing = true
+    }
+
+    LaunchedEffect(noteEditing) {
+        if (noteEditing) focusRequester.requestFocus()
+    }
+
+    Surface(
         modifier = modifier
             .fillMaxWidth()
             .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-        shape = shape,
-        colors = CardDefaults.cardColors(containerColor = cardColor),
-        border = if (state.expanded) {
-            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-        } else {
-            null
-        },
-        elevation = CardDefaults.cardElevation(
-            defaultElevation = if (state.expanded) 6.dp else 0.dp,
-        ),
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         Column(modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 8.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(
-                        interactionSource = titleInteraction,
-                        indication = null,
-                        onClick = callbacks.onCardClick,
-                    )
                     .padding(start = 20.dp, end = 10.dp, top = 16.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -163,12 +165,23 @@ internal fun JournalExerciseCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = pluralStringResource(
-                            R.plurals.journal_exercise_sets,
-                            exercise.Sets?.size ?: 0,
-                            category ?: "",
-                            exercise.Sets?.size ?: 0,
-                        ),
+                        text = when {
+                            sets.isEmpty() -> stringResource(
+                                R.string.journal_card_meta_no_sets,
+                                categoryLabel,
+                            )
+                            sets.size == 1 -> stringResource(
+                                R.string.journal_card_meta_one_set,
+                                categoryLabel,
+                                volumeText,
+                            )
+                            else -> stringResource(
+                                R.string.journal_card_meta,
+                                categoryLabel,
+                                sets.size,
+                                volumeText,
+                            )
+                        },
                         fontSize = 13.sp,
                         color = onSurfaceVariant,
                         maxLines = 1,
@@ -176,7 +189,7 @@ internal fun JournalExerciseCard(
                     )
                 }
                 IconButton(
-                    onClick = callbacks.onOpenStats,
+                    onClick = onCardStats,
                     modifier = Modifier.size(32.dp),
                     colors = IconButtonDefaults.iconButtonColors(
                         containerColor = Color.Transparent,
@@ -189,126 +202,96 @@ internal fun JournalExerciseCard(
                         modifier = Modifier.size(20.dp),
                     )
                 }
-                IconButton(
-                    onClick = callbacks.onExpandToggle,
-                    modifier = Modifier.size(32.dp),
-                    colors = IconButtonDefaults.iconButtonColors(
-                        containerColor = if (state.expanded) {
-                            MaterialTheme.colorScheme.surfaceContainerHighest
-                        } else {
-                            Color.Transparent
-                        },
-                        contentColor = onSurfaceVariant,
-                    ),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_expand_more_24px),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .rotate(chevronRotation),
-                    )
-                }
             }
 
-            val prSetIndex = if (pr != null && pr.exerciseName == exercise.Exercise) {
-                val sets = exercise.Sets ?: emptyList()
-                sets.indexOfFirst { set ->
-                    if (pr.isRepPr) set.reps == exercise.MaxReps else set.weight == exercise.MaxWeight
-                }
-            } else {
-                -1
-            }
-            val sets = exercise.Sets ?: emptyList()
-            val exerciseComment = exercise.Comment
-            sets.forEachIndexed { index, set ->
-                JournalSetRow(
-                    set = set,
-                    index = index,
-                    isPr = index == prSetIndex,
-                    prLabelRes = pr?.labelRes,
-                    expanded = state.expanded,
-                    hideComment = !exerciseComment.isNullOrBlank() &&
-                        set.comment == exerciseComment,
-                    onClick = {
-                        if (state.expanded) {
-                            callbacks.onSetClick(index)
-                        } else {
-                            callbacks.onExpandToggle()
-                        }
-                    },
-                    onMoreClick = { callbacks.onSetMore(index) },
-                )
-            }
-            if (!state.expanded && !exerciseComment.isNullOrBlank()) {
-                Surface(
-                    onClick = callbacks.onExpandToggle,
-                    color = Color.Transparent,
+            Column(modifier = Modifier.padding(top = 8.dp, start = 6.dp, end = 6.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_format_quote_24px),
-                            contentDescription = null,
-                            tint = onSurfaceVariant,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            text = exerciseComment,
-                            fontSize = 13.sp,
-                            fontStyle = FontStyle.Italic,
-                            color = onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    if (sets.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(56.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.journal_no_sets),
+                                fontSize = 13.sp,
+                                color = onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        sets.forEachIndexed { index, set ->
+                            if (index > 0) {
+                                HorizontalDivider(
+                                    thickness = 1.dp,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                )
+                            }
+                            JournalSetRowContent(
+                                set = set,
+                                index = index,
+                                isPr = index == prSetIndex,
+                                prLabelRes = prLabelRes,
+                                hideComment = !exercise.Comment.isNullOrBlank() &&
+                                    set.comment == exercise.Comment,
+                                onSetActions = onSetActions,
+                            )
+                        }
                     }
                 }
             }
 
-            AnimatedVisibility(
-                visible = state.expanded,
-                enter = expandVertically(animationSpec = spring()) + fadeIn(),
-                exit = shrinkVertically(animationSpec = spring()) + fadeOut(),
-            ) {
-                Column(modifier = Modifier.padding(top = 8.dp)) {
-                    Row(
+            if (noteEditing) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp)
+                            .height(43.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                             .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        contentAlignment = Alignment.CenterStart,
                     ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_note_24px),
-                            contentDescription = null,
-                            tint = onSurfaceVariant,
-                            modifier = Modifier.size(17.dp),
-                        )
-                        Spacer(Modifier.width(9.dp))
                         BasicTextField(
-                            value = state.note,
-                            onValueChange = callbacks.onNoteChange,
+                            value = noteText,
+                            onValueChange = { noteText = it },
                             modifier = Modifier
-                                .weight(1f)
-                                .onFocusChanged { if (!it.isFocused) callbacks.onNoteSave() },
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester)
+                                .onFocusChanged { focusState ->
+                                    if (focusState.isFocused) {
+                                        hadFocus = true
+                                    } else if (hadFocus) {
+                                        commitNote()
+                                    }
+                                },
                             textStyle = TextStyle(
                                 fontSize = 13.5.sp,
-                                fontStyle = FontStyle.Italic,
                                 color = MaterialTheme.colorScheme.onSurface,
                             ),
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    commitNote()
+                                    focusManager.clearFocus()
+                                },
+                            ),
                             decorationBox = { inner ->
                                 Box {
-                                    if (state.note.isBlank()) {
+                                    if (noteText.isBlank()) {
                                         Text(
-                                            text = stringResource(R.string.journal_exercise_note_hint),
+                                            text = stringResource(R.string.journal_exercise_note_empty),
                                             fontSize = 13.5.sp,
                                             color = onSurfaceVariant,
                                         )
@@ -319,119 +302,222 @@ internal fun JournalExerciseCard(
                         )
                     }
                 }
+            } else {
+                val exerciseNote = exercise.Comment
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { beginNoteEdit() }
+                        .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        painter = painterResource(
+                            if (!exerciseNote.isNullOrBlank()) {
+                                R.drawable.ic_format_quote_24px
+                            } else {
+                                R.drawable.ic_create_24px
+                            },
+                        ),
+                        contentDescription = null,
+                        tint = onSurfaceVariant,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    if (!exerciseNote.isNullOrBlank()) {
+                        Text(
+                            text = exerciseNote,
+                            fontSize = 13.sp,
+                            fontStyle = FontStyle.Italic,
+                            color = onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.journal_exercise_note_empty),
+                            fontSize = 13.5.sp,
+                            color = onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = onOpenCustom,
+                    modifier = Modifier.size(44.dp),
+                    colors = IconButtonDefaults.iconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = onSurfaceVariant,
+                    ),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_sliders_24px),
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                Button(
+                    onClick = onQuickAdd,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
+                    enabled = sets.isNotEmpty(),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_add_24px),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (sets.isNotEmpty()) {
+                                val last = sets.last()
+                                stringResource(
+                                    R.string.journal_quick_add,
+                                    formatWeightDisplay(last.weight),
+                                    formatRepsDisplay(last.reps),
+                                )
+                            } else {
+                                stringResource(R.string.journal_add_set)
+                            },
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight(650),
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = { beginNoteEdit() },
+                    modifier = Modifier.size(44.dp),
+                    colors = IconButtonDefaults.iconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = onSurfaceVariant,
+                    ),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_note_24px),
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun JournalSetRow(
+private fun JournalSetRowContent(
     set: WorkoutSet,
     index: Int,
     isPr: Boolean,
-    prLabelRes: Int?,
-    expanded: Boolean,
+    @StringRes prLabelRes: Int?,
     hideComment: Boolean,
-    onClick: () -> Unit,
-    onMoreClick: () -> Unit,
+    onSetActions: (Int) -> Unit,
 ) {
     val onSurface = MaterialTheme.colorScheme.onSurface
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
-    val rowShape = RoundedCornerShape(if (isPr) 20.dp else 18.dp)
-    val rowColor = when {
-        isPr -> lerp(
-            MaterialTheme.colorScheme.surfaceContainerHighest,
-            MaterialTheme.colorScheme.tertiaryContainer,
-            if (expanded) 0.70f else 0.55f,
-        )
-        expanded -> MaterialTheme.colorScheme.surfaceContainerHighest
-        else -> Color.Transparent
-    }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        Surface(
-            onClick = onClick,
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(
-                    horizontal = if (isPr) 6.dp else 0.dp,
-                    vertical = if (expanded) 3.dp else 0.dp,
-                ),
-            shape = rowShape,
-            color = rowColor,
+                .defaultMinSize(minHeight = 56.dp)
+                .clickable(role = Role.Button) { onSetActions(index) }
+                .padding(start = 12.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 56.dp)
-                    .padding(vertical = 8.dp, horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    Text(
-                        text = formatWeightDisplay(set.weight),
-                        style = journalTnum(
-                            size = 23.sp,
-                            weight = if (isPr) FontWeight(650) else FontWeight.Medium,
-                        ),
-                        color = onSurface,
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = "kg",
-                        fontSize = 14.sp,
-                        color = onSurfaceVariant,
-                    )
+                Text(
+                    text = (index + 1).toString(),
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Text(
+                    text = formatWeightDisplay(set.weight),
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight(650),
+                    color = onSurface,
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = "kg",
+                    fontSize = 13.sp,
+                    color = onSurfaceVariant,
+                )
+                Text(
+                    text = "×",
+                    fontSize = 13.sp,
+                    color = onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
+                Text(
+                    text = formatRepsDisplay(set.reps),
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight(650),
+                    color = onSurface,
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "reps",
+                    fontSize = 12.5.sp,
+                    color = onSurfaceVariant,
+                )
+                if (isPr && prLabelRes != null) {
+                    Spacer(Modifier.width(8.dp))
+                    PrBadge(labelRes = prLabelRes)
                 }
-
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (isPr && prLabelRes != null) {
-                        PrBadge(labelRes = prLabelRes)
-                    } else {
-                        Text(
-                            text = stringResource(R.string.journal_set_label, index + 1),
-                            fontSize = 12.5.sp,
-                            color = onSurfaceVariant,
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    Text(
-                        text = set.reps?.roundToInt()?.toString() ?: "",
-                        style = journalTnum(size = 18.sp, weight = FontWeight(650)),
-                        color = onSurface,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = "reps",
-                        fontSize = 13.sp,
-                        color = onSurfaceVariant,
-                    )
-                }
-
-                if (expanded) {
-                    IconButton(
-                        onClick = onMoreClick,
-                        modifier = Modifier.size(30.dp),
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_more_vert_24px),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
+            }
+            if (!set.comment.isNullOrBlank()) {
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    painter = painterResource(R.drawable.ic_note_24px),
+                    contentDescription = null,
+                    tint = onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            IconButton(
+                onClick = { onSetActions(index) },
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_more_vert_24px),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
 
@@ -440,7 +526,8 @@ private fun JournalSetRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
+                    .padding(PaddingValues(start = 50.dp, end = 14.dp))
+                    .padding(bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -507,3 +594,4 @@ private fun formatWeightDisplay(value: Double?): String {
     return if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
 }
 
+private fun formatRepsDisplay(value: Double?): String = value?.roundToInt()?.toString() ?: ""

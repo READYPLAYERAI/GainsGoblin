@@ -24,6 +24,8 @@ import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -49,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import com.readyplayerai.gainsgoblin.R
 import com.readyplayerai.gainsgoblin.model.WorkoutExercise
 import com.readyplayerai.gainsgoblin.ui.JournalUiState
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.text.ParseException
@@ -149,10 +153,10 @@ fun JournalScreen(
         }
     }
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
 
     var showDatePicker by remember { mutableStateOf(false) }
-    var expanded by remember { mutableStateOf<ExerciseKey?>(null) }
-    var noteText by remember { mutableStateOf("") }
     var setActions by remember { mutableStateOf<JournalSetTarget?>(null) }
     var scrollToKey by remember { mutableStateOf<ExerciseKey?>(null) }
     var logTarget by remember { mutableStateOf<JournalLogTarget?>(null) }
@@ -163,10 +167,6 @@ fun JournalScreen(
     val realDaysByDate = remember(uiState.realDays) {
         uiState.realDays.associateBy { it.Date }
     }
-    val prByDate = remember(uiState.realDays) {
-        uiState.realDays.associate { it.Date to findJournalPr(it.Exercises.orEmpty()) }
-    }
-
     // Maps each day index to the index of its sticky header in the LazyColumn. A day adds one
     // item for its header, plus one item per exercise on training days.
     val dayStartIndices = remember(uiState.infiniteDays, uiState.realDays) {
@@ -202,15 +202,6 @@ fun JournalScreen(
     val activeDay = uiState.infiniteDays.getOrNull(activeDayIndex)
     val monthLabel = remember(activeDay?.Date) { formatMonthYear(activeDay?.Date) }
 
-    fun saveOpenNoteIfChanged() {
-        val key = expanded ?: return
-        val exercise = realDaysByDate[key.date]?.Exercises
-            ?.firstOrNull { it.Exercise == key.name } ?: return
-        if (noteText != exercise.Comment.orEmpty()) {
-            onExerciseNote(key.date, key.name, noteText.ifBlank { null })
-        }
-    }
-
     fun prefill(name: String, exercise: WorkoutExercise?): Pair<Double?, Double?> {
         val last = exercise?.Sets?.lastOrNull()
         val fallback = lastPerformed(uiState.realDays, name)?.set
@@ -240,22 +231,22 @@ fun JournalScreen(
         )
     }
 
-    fun beginExpand(date: String, name: String, exercise: WorkoutExercise?) {
-        saveOpenNoteIfChanged()
-        expanded = ExerciseKey(date, name)
-        noteText = exercise?.Comment.orEmpty()
-    }
-
-    fun collapseExpanded() {
-        if (expanded == null) return
-        saveOpenNoteIfChanged()
-        expanded = null
-        noteText = ""
-    }
-
-    fun toggleExpanded(date: String, name: String, exercise: WorkoutExercise?) {
-        val key = ExerciseKey(date, name)
-        if (expanded == key) collapseExpanded() else beginExpand(date, name, exercise)
+    fun quickAdd(date: String, name: String, category: String?, exercise: WorkoutExercise?) {
+        val last = exercise?.Sets?.lastOrNull() ?: return
+        val reps = last.reps ?: return
+        val weight = last.weight ?: return
+        val setNumber = (exercise.Sets?.size ?: 0) + 1
+        onAddSet(date, name, category, reps, weight, last.comment)
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                context.getString(
+                    R.string.journal_set_added,
+                    setNumber,
+                    formatWeightText(weight),
+                    formatRepsText(reps),
+                ),
+            )
+        }
     }
 
     // Persist the selected date whenever the active day changes.
@@ -267,15 +258,6 @@ fun JournalScreen(
     LaunchedEffect(scrollToTopTick) {
         scrollToTopTick?.collect { tick ->
             if (tick > 0) listState.animateScrollToItem(0)
-        }
-    }
-
-    LaunchedEffect(uiState.realDays, expanded) {
-        val key = expanded ?: return@LaunchedEffect
-        val real = realDaysByDate[key.date]?.Exercises?.any { it.Exercise == key.name } == true
-        if (!real) {
-            expanded = null
-            noteText = ""
         }
     }
 
@@ -309,24 +291,10 @@ fun JournalScreen(
             )
         },
         floatingActionButton = {
-            val expandedKey = expanded
-            val targetDate = expandedKey?.date ?: activeDay?.Date
+            val targetDate = activeDay?.Date
             if (targetDate != null) {
                 ExtendedFloatingActionButton(
-                    onClick = {
-                        if (expandedKey != null) {
-                            val exercise = realDaysByDate[expandedKey.date]?.Exercises
-                                ?.firstOrNull { it.Exercise == expandedKey.name }
-                            openLog(
-                                expandedKey.date,
-                                expandedKey.name,
-                                categoryFor(expandedKey.name),
-                                exercise,
-                            )
-                        } else {
-                            showPicker = true
-                        }
-                    },
+                    onClick = { showPicker = true },
                     icon = {
                         Icon(
                             painter = painterResource(R.drawable.ic_add_24px),
@@ -335,19 +303,17 @@ fun JournalScreen(
                     },
                     text = {
                         Text(
-                            text = when {
-                                expandedKey != null -> stringResource(R.string.journal_add_set)
-                                activeDayIndex == 0 -> stringResource(R.string.journal_add_exercise)
-                                else -> stringResource(
-                                    R.string.journal_add_to_day,
-                                    formatWeekday(activeDay?.Date),
-                                )
+                            text = if (activeDayIndex == 0) {
+                                stringResource(R.string.journal_add_exercise)
+                            } else {
+                                stringResource(R.string.journal_add_to_day, formatWeekday(activeDay?.Date))
                             },
                         )
                     },
                 )
             }
         },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { innerPadding ->
         LazyColumn(
             state = listState,
@@ -376,44 +342,19 @@ fun JournalScreen(
                             "ex-$keyDate-$exerciseIndex-${exercise.Exercise}"
                         },
                     ) { exerciseIndex, exercise ->
-                        val key = ExerciseKey(day.Date.orEmpty(), exercise.Exercise.orEmpty())
-                        val isExpanded = expanded == key
                         val name = exercise.Exercise.orEmpty()
                         val date = day.Date.orEmpty()
                         JournalExerciseCard(
                             exercise = exercise,
                             category = categoryFor(exercise.Exercise),
-                            pr = prByDate[day.Date],
-                            state = if (isExpanded) {
-                                JournalCardState(expanded = true, note = noteText)
-                            } else {
-                                JournalCardState()
+                            onCardStats = { onOpenExerciseStats(name) },
+                            onQuickAdd = { quickAdd(date, name, categoryFor(exercise.Exercise), exercise) },
+                            onOpenCustom = { openLog(date, name, categoryFor(exercise.Exercise), exercise) },
+                            onSetActions = { index ->
+                                exercise.Sets?.getOrNull(index)?.let { setActions = JournalSetTarget(date, name, index, it) }
                             },
-                            callbacks = JournalCardCallbacks(
-                                onCardClick = {
-                                    openLog(date, name, categoryFor(exercise.Exercise), exercise)
-                                },
-                                onOpenStats = {
-                                    saveOpenNoteIfChanged()
-                                    onOpenExerciseStats(name)
-                                },
-                                onExpandToggle = { toggleExpanded(date, name, exercise) },
-                                onSetClick = { index ->
-                                    openLog(date, name, categoryFor(exercise.Exercise), exercise, index)
-                                },
-                                onSetMore = { index ->
-                                    exercise.Sets?.getOrNull(index)?.let {
-                                        setActions = JournalSetTarget(date, name, index, it)
-                                    }
-                                },
-                                onNoteChange = { noteText = it },
-                                onNoteSave = { saveOpenNoteIfChanged() },
-                            ),
-                            modifier = if (exerciseIndex == 0) {
-                                Modifier.padding(top = 12.dp)
-                            } else {
-                                Modifier
-                            },
+                            onExerciseNote = { note -> onExerciseNote(date, name, note) },
+                            modifier = if (exerciseIndex == 0) Modifier.padding(top = 12.dp) else Modifier,
                         )
                     }
                 }
@@ -444,12 +385,6 @@ fun JournalScreen(
                         weight,
                         note,
                     )
-                    // The open card's note editor mirrors the exercise note, which is the last set's
-                    // comment — adding a set changes it, so keep the editor in sync and avoid the next
-                    // note save overwriting the note that was just entered.
-                    if (expanded == ExerciseKey(target.date, target.exerciseName)) {
-                        noteText = note.orEmpty()
-                    }
                     if (existingExercise == null) {
                         scrollToKey = ExerciseKey(target.date, target.exerciseName)
                     }
@@ -575,6 +510,11 @@ private fun formatWeekday(date: String?): String = try {
 } catch (e: Exception) {
     ""
 }
+
+private fun formatWeightText(value: Double): String =
+    if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
+
+private fun formatRepsText(value: Double): String = value.roundToInt().toString()
 
 private fun formatFullDate(date: String?): String = try {
     val parsed = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).parse(date ?: "")

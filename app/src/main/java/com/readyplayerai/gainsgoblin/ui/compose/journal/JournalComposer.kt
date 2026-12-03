@@ -55,21 +55,6 @@ internal data class JournalComposerState(
     val noteEnabled: Boolean = false,
 )
 
-internal data class JournalCardState(
-    val expanded: Boolean = false,
-    val note: String = "",
-)
-
-internal data class JournalCardCallbacks(
-    val onCardClick: () -> Unit,
-    val onOpenStats: () -> Unit,
-    val onExpandToggle: () -> Unit,
-    val onSetClick: (Int) -> Unit,
-    val onSetMore: (Int) -> Unit,
-    val onNoteChange: (String) -> Unit,
-    val onNoteSave: () -> Unit,
-)
-
 internal data class ExerciseKey(val date: String, val name: String)
 
 /**
